@@ -1,12 +1,11 @@
 
 import os
+import sys
 import json
 import subprocess
-import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
-import sys
 
 # ============================================================
 # 1. CONFIGURATION
@@ -16,10 +15,6 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 GENERATOR_SCRIPT = os.path.join(
     BASE_DIR, "generate_ionic_liquids.py"
-)
-
-SCALER_PATH = os.path.join(
-    BASE_DIR, "cfm_data", "cfm_property_scaler.pkl"
 )
 
 RANGE_PATH = os.path.join(
@@ -41,6 +36,10 @@ LOG_PROPERTIES = [
     "heat-capacity-1"
 ]
 
+SMALL_FLOAT_PROPERTIES = [
+    "Isobaric Coefficient"
+]
+
 PROPERTY_ORDER = [
     "structured-viscosity",
     "electrical_conductivity",
@@ -58,15 +57,16 @@ PROPERTY_ORDER = [
     "speed_of_sound"
 ]
 
+
 # ============================================================
-# 2. LOAD TRAINING DATA AND SCALER
+# 2. LOAD PROPERTY RANGES
 # ============================================================
 
 @st.cache_data
 def load_resources():
 
-    with open(RANGE_PATH, "r") as f:
-        property_ranges = json.load(f)
+    with open(RANGE_PATH, "r") as file:
+        property_ranges = json.load(file)
 
     return property_ranges
 
@@ -98,7 +98,6 @@ except Exception as e:
     st.stop()
 
 
-
 # ============================================================
 # 4. PROPERTY SLIDERS
 # ============================================================
@@ -112,7 +111,10 @@ columns = st.columns(2)
 for i, property_name in enumerate(PROPERTY_ORDER):
 
     if property_name not in property_ranges:
-        st.warning(f"Missing range for {property_name}")
+
+        st.warning(
+            f"Missing property range: {property_name}"
+        )
         continue
 
     property_range = property_ranges[property_name]
@@ -121,13 +123,21 @@ for i, property_name in enumerate(PROPERTY_ORDER):
     upper = float(property_range["max"])
     default = float(property_range["default"])
 
-    if not np.isfinite(lower) or not np.isfinite(upper):
-        st.warning(f"Invalid range for {property_name}")
+    if not all(np.isfinite([lower, upper, default])):
+
+        st.warning(
+            f"Invalid numerical range for {property_name}"
+        )
         continue
 
     if lower >= upper:
-        st.warning(f"Invalid slider range for {property_name}")
+
+        st.warning(
+            f"Invalid slider range for {property_name}"
+        )
         continue
+
+    default = min(max(default, lower), upper)
 
     with columns[i % 2]:
 
@@ -140,26 +150,34 @@ for i, property_name in enumerate(PROPERTY_ORDER):
         slider_arguments = {
             "min_value": lower,
             "max_value": upper,
-            "value": min(max(default, lower), upper),
+            "value": default,
             "disabled": not enabled,
             "key": f"slider_{i}"
         }
 
         if property_name in LOG_PROPERTIES:
+
             slider_arguments["step"] = max(
-                (upper - lower) / 100000, 1e-12
+                (upper - lower) / 100000,
+                1e-12
             )
+
             slider_arguments["format"] = "%.2e"
 
         elif property_name in SMALL_FLOAT_PROPERTIES:
+
             slider_arguments["step"] = max(
-                (upper - lower) / 10000, 1e-12
+                (upper - lower) / 10000,
+                1e-12
             )
+
             slider_arguments["format"] = "%.2e"
 
         else:
+
             slider_arguments["step"] = max(
-                (upper - lower) / 1000, 1e-6
+                (upper - lower) / 1000,
+                1e-6
             )
 
         slider_value = st.slider(
@@ -168,7 +186,10 @@ for i, property_name in enumerate(PROPERTY_ORDER):
         )
 
         if enabled:
-            conditions[property_name] = float(slider_value)
+
+            conditions[property_name] = float(
+                slider_value
+            )
 
 
 # ============================================================
@@ -244,6 +265,15 @@ if st.button(
     disabled=(len(conditions) == 0)
 ):
 
+    if not os.path.isfile(GENERATOR_SCRIPT):
+
+        st.error(
+            "Generator script not found: "
+            f"{GENERATOR_SCRIPT}"
+        )
+
+        st.stop()
+
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     environment = os.environ.copy()
@@ -264,7 +294,9 @@ if st.button(
         int(seed)
     )
 
-    st.info("Generating ionic liquids. Please wait...")
+    st.info(
+        "Generating ionic liquids. Please wait..."
+    )
 
     try:
 
@@ -280,14 +312,20 @@ if st.button(
         )
 
         if result.stdout:
+
             with st.expander("Generation log"):
+
                 st.text(result.stdout)
 
         if result.returncode != 0:
 
             st.error("Generation failed.")
 
-            with st.expander("Error details", expanded=True):
+            with st.expander(
+                "Error details",
+                expanded=True
+            ):
+
                 st.code(result.stderr)
 
         elif os.path.exists(OUTPUT_CSV):
