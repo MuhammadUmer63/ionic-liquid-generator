@@ -6,6 +6,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
+import sys
 
 # ============================================================
 # 1. CONFIGURATION
@@ -21,8 +22,8 @@ SCALER_PATH = os.path.join(
     BASE_DIR, "cfm_data", "cfm_property_scaler.pkl"
 )
 
-DATA_PATH = os.path.join(
-    BASE_DIR, "cfm_data", "cfm_training_data.npz"
+RANGE_PATH = os.path.join(
+    BASE_DIR, "cfm_data", "cfm_property_ranges.json"
 )
 
 OUTPUT_DIR = os.path.join(
@@ -61,29 +62,13 @@ PROPERTY_ORDER = [
 # 2. LOAD TRAINING DATA AND SCALER
 # ============================================================
 
-@st.cache_resource
+@st.cache_data
 def load_resources():
 
-    scaler = joblib.load(SCALER_PATH)
+    with open(RANGE_PATH, "r") as f:
+        property_ranges = json.load(f)
 
-    data = np.load(DATA_PATH)
-
-    train_conditions = data["train_conditions"]
-
-    # Reverse StandardScaler
-    original_values = scaler.inverse_transform(
-        train_conditions
-    )
-
-    # Reverse log10 transformation
-    for i, name in enumerate(PROPERTY_ORDER):
-
-        if name in LOG_PROPERTIES:
-            original_values[:, i] = (
-                10 ** original_values[:, i]
-            )
-
-    return original_values
+    return property_ranges
 
 
 # ============================================================
@@ -105,12 +90,13 @@ st.write(
 
 try:
 
-    training_values = load_resources()
+    property_ranges = load_resources()
 
 except Exception as e:
 
-    st.error(f"Could not load training data: {e}")
+    st.error(f"Could not load property ranges: {e}")
     st.stop()
+
 
 
 # ============================================================
@@ -125,21 +111,22 @@ columns = st.columns(2)
 
 for i, property_name in enumerate(PROPERTY_ORDER):
 
-    values = training_values[:, i]
+    if property_name not in property_ranges:
+        st.warning(f"Missing range for {property_name}")
+        continue
 
-    values = values[
-        np.isfinite(values)
-    ]
+    property_range = property_ranges[property_name]
 
-    lower = float(np.percentile(values, 1))
-    upper = float(np.percentile(values, 99))
-    default = float(np.median(values))
+    lower = float(property_range["min"])
+    upper = float(property_range["max"])
+    default = float(property_range["default"])
 
-    if not lower < upper:
-        st.warning(
-            f"Cannot create slider for {property_name}: "
-            "training values have no usable range."
-        )
+    if not np.isfinite(lower) or not np.isfinite(upper):
+        st.warning(f"Invalid range for {property_name}")
+        continue
+
+    if lower >= upper:
+        st.warning(f"Invalid slider range for {property_name}")
         continue
 
     with columns[i % 2]:
@@ -159,8 +146,21 @@ for i, property_name in enumerate(PROPERTY_ORDER):
         }
 
         if property_name in LOG_PROPERTIES:
-            slider_arguments["step"] = (upper - lower) / 100000
+            slider_arguments["step"] = max(
+                (upper - lower) / 100000, 1e-12
+            )
             slider_arguments["format"] = "%.2e"
+
+        elif property_name in SMALL_FLOAT_PROPERTIES:
+            slider_arguments["step"] = max(
+                (upper - lower) / 10000, 1e-12
+            )
+            slider_arguments["format"] = "%.2e"
+
+        else:
+            slider_arguments["step"] = max(
+                (upper - lower) / 1000, 1e-6
+            )
 
         slider_value = st.slider(
             property_name,
@@ -270,9 +270,7 @@ if st.button(
 
         result = subprocess.run(
             [
-                os.path.join(
-                    BASE_DIR, ".venv", "bin", "python"
-                ),
+                sys.executable,
                 GENERATOR_SCRIPT
             ],
             cwd=BASE_DIR,
