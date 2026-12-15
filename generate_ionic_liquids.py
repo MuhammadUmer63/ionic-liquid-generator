@@ -1,5 +1,6 @@
 
 import os
+import sys
 import json
 import subprocess
 
@@ -15,44 +16,35 @@ import joblib
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# Separate inference script: this must contain your actual
+# CFM + PAIR-Latent generation code, not another Streamlit UI.
 GENERATOR_SCRIPT = os.path.join(
     BASE_DIR,
-    "generate_ionic_liquids.py"
+    "generate_ionic_liquids_engine.py"
 )
 
 SCALER_PATH = os.path.join(
-    BASE_DIR,
-    "cfm_data",
-    "cfm_property_scaler.pkl"
+    BASE_DIR, "cfm_data", "cfm_property_scaler.pkl"
 )
 
 DATA_PATH = os.path.join(
-    BASE_DIR,
-    "cfm_data",
-    "cfm_training_data.npz"
+    BASE_DIR, "cfm_data", "cfm_training_data.npz"
 )
 
 OUTPUT_DIR = os.path.join(
-    BASE_DIR,
-    "generated_ionic_liquids"
+    BASE_DIR, "generated_ionic_liquids"
 )
 
 OUTPUT_CSV = os.path.join(
-    OUTPUT_DIR,
-    "generated_ionic_liquids.csv"
+    OUTPUT_DIR, "generated_ionic_liquids.csv"
 )
 
 LATENT_PATH = os.path.join(
-    OUTPUT_DIR,
-    "generated_latents.npy"
+    OUTPUT_DIR, "generated_latents.npy"
 )
 
-PYTHON_EXECUTABLE = os.path.join(
-    BASE_DIR,
-    ".venv",
-    "bin",
-    "python"
-)
+# Use the Python environment running Streamlit Cloud.
+PYTHON_EXECUTABLE = sys.executable
 
 
 # ================================================================
@@ -119,14 +111,15 @@ def load_resources():
         train_conditions
     )
 
-    # Reverse log10 transformation
+    # Reverse log10 transformation.
     for i, name in enumerate(PROPERTY_ORDER):
 
         if name in LOG_PROPERTIES:
-
             original_values[:, i] = (
                 10 ** original_values[:, i]
             )
+
+    data.close()
 
     return original_values
 
@@ -135,11 +128,15 @@ try:
 
     training_values = load_resources()
 
-    st.success("Training data and property scaler loaded successfully.")
+    st.success(
+        "Training data and property scaler loaded successfully."
+    )
 
 except Exception as e:
 
-    st.error(f"Could not load training resources: {e}")
+    st.error(
+        f"Could not load training resources: {e}"
+    )
 
     st.stop()
 
@@ -151,8 +148,8 @@ except Exception as e:
 st.subheader("Property Conditions")
 
 st.write(
-    "Enable the properties you want to use as generation conditions. "
-    "You can select one or multiple properties."
+    "Enable the properties you want to use as generation "
+    "conditions. You can select one or multiple properties."
 )
 
 conditions = {}
@@ -162,7 +159,6 @@ columns = st.columns(2)
 for i, property_name in enumerate(PROPERTY_ORDER):
 
     values = training_values[:, i]
-
     values = values[np.isfinite(values)]
 
     if len(values) == 0:
@@ -174,9 +170,7 @@ for i, property_name in enumerate(PROPERTY_ORDER):
         continue
 
     lower = float(np.percentile(values, 1))
-
     upper = float(np.percentile(values, 99))
-
     default = float(np.median(values))
 
     if not lower < upper:
@@ -198,28 +192,13 @@ for i, property_name in enumerate(PROPERTY_ORDER):
             key=f"enable_{i}"
         )
 
-        # --------------------------------------------------------
-        # Slider configuration
-        # --------------------------------------------------------
-
         slider_arguments = {
-
             "min_value": lower,
-
             "max_value": upper,
-
-            "value": min(
-                max(default, lower),
-                upper
-            ),
-
+            "value": min(max(default, lower), upper),
             "disabled": not enabled,
-
             "key": f"slider_{i}"
         }
-
-        # Use scientific notation and a small step for
-        # log-transformed properties.
 
         if property_name in LOG_PROPERTIES:
 
@@ -294,10 +273,7 @@ if conditions:
 
     conditions_df = pd.DataFrame(
         list(conditions.items()),
-        columns=[
-            "Property",
-            "Target Value"
-        ]
+        columns=["Property", "Target Value"]
     )
 
     st.dataframe(
@@ -333,18 +309,11 @@ if st.button(
 
         st.stop()
 
-    if not os.path.exists(GENERATOR_SCRIPT):
+    if not os.path.isfile(GENERATOR_SCRIPT):
 
         st.error(
-            f"Generator script not found: {GENERATOR_SCRIPT}"
-        )
-
-        st.stop()
-
-    if not os.path.exists(PYTHON_EXECUTABLE):
-
-        st.error(
-            f"Python executable not found: {PYTHON_EXECUTABLE}"
+            "Generation engine not found: "
+            f"{GENERATOR_SCRIPT}"
         )
 
         st.stop()
@@ -353,6 +322,13 @@ if st.button(
         OUTPUT_DIR,
         exist_ok=True
     )
+
+    # Remove previous outputs so that an old CSV cannot
+    # be mistaken for the result of the current generation.
+    for output_file in [OUTPUT_CSV, LATENT_PATH]:
+
+        if os.path.exists(output_file):
+            os.remove(output_file)
 
     environment = os.environ.copy()
 
@@ -376,29 +352,22 @@ if st.button(
         "Generating new ionic liquids. Please wait..."
     )
 
-    progress = st.spinner(
+    with st.spinner(
         "Running conditional generation..."
-    )
-
-    with progress:
+    ):
 
         try:
 
             result = subprocess.run(
-
                 [
                     PYTHON_EXECUTABLE,
                     GENERATOR_SCRIPT
                 ],
-
                 cwd=BASE_DIR,
-
                 env=environment,
-
                 capture_output=True,
-
-                text=True
-
+                text=True,
+                timeout=3600
             )
 
             if result.stdout:
@@ -410,18 +379,13 @@ if st.button(
             if result.returncode != 0:
 
                 st.error(
-                    "Generation failed. Check the error output below."
+                    "Generation failed. Error output:"
                 )
 
                 if result.stderr:
-
                     st.code(result.stderr)
 
                 st.stop()
-
-            # ----------------------------------------------------
-            # Load generated CSV
-            # ----------------------------------------------------
 
             if not os.path.exists(OUTPUT_CSV):
 
@@ -429,6 +393,9 @@ if st.button(
                     "Generation finished, but the output CSV "
                     "was not found."
                 )
+
+                if result.stderr:
+                    st.code(result.stderr)
 
                 st.stop()
 
@@ -441,10 +408,7 @@ if st.button(
                 f"{len(generated_df)} ionic liquids generated."
             )
 
-            # ----------------------------------------------------
-            # Display generated ionic liquids
-            # ----------------------------------------------------
-
+            # Display generated ionic liquids.
             st.subheader(
                 "Newly Generated Ionic Liquids"
             )
@@ -455,32 +419,20 @@ if st.button(
                 hide_index=True
             )
 
-            # ----------------------------------------------------
-            # Download generated CSV
-            # ----------------------------------------------------
-
+            # Download generated CSV.
             csv_data = generated_df.to_csv(
                 index=False
             ).encode("utf-8")
 
             st.download_button(
-
                 label="Download Generated Ionic Liquids (CSV)",
-
                 data=csv_data,
-
                 file_name="generated_ionic_liquids.csv",
-
                 mime="text/csv",
-
                 width="stretch"
-
             )
 
-            # ----------------------------------------------------
-            # Display generated latent vectors
-            # ----------------------------------------------------
-
+            # Display generated latent vectors.
             if os.path.exists(LATENT_PATH):
 
                 generated_latents = np.load(
@@ -509,6 +461,12 @@ if st.button(
                 st.warning(
                     "Generated latent vector file was not found."
                 )
+
+        except subprocess.TimeoutExpired:
+
+            st.error(
+                "Generation exceeded the one-hour execution limit."
+            )
 
         except Exception as e:
 
