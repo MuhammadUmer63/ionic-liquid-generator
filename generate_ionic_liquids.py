@@ -94,34 +94,24 @@ st.write(
 )
 
 
+
 # ================================================================
-# 4. LOAD TRAINING DATA AND SCALER
+# 4. LOAD PROPERTY RANGES AND SCALER
 # ================================================================
+
+RANGE_PATH = os.path.join(
+    BASE_DIR,
+    "cfm_data",
+    "cfm_property_ranges.json"
+)
 
 @st.cache_resource
 def load_resources():
 
-    scaler = joblib.load(SCALER_PATH)
+    with open(RANGE_PATH, "r") as f:
+        property_ranges = json.load(f)
 
-    data = np.load(DATA_PATH)
-
-    train_conditions = data["train_conditions"]
-
-    original_values = scaler.inverse_transform(
-        train_conditions
-    )
-
-    # Reverse log10 transformation.
-    for i, name in enumerate(PROPERTY_ORDER):
-
-        if name in LOG_PROPERTIES:
-            original_values[:, i] = (
-                10 ** original_values[:, i]
-            )
-
-    data.close()
-
-    return original_values
+    return property_ranges
 
 
 try:
@@ -129,16 +119,17 @@ try:
     training_values = load_resources()
 
     st.success(
-        "Training data and property scaler loaded successfully."
+        "Property ranges loaded successfully."
     )
 
 except Exception as e:
 
     st.error(
-        f"Could not load training resources: {e}"
+        f"Could not load property ranges: {e}"
     )
 
     st.stop()
+
 
 
 # ================================================================
@@ -158,20 +149,17 @@ columns = st.columns(2)
 
 for i, property_name in enumerate(PROPERTY_ORDER):
 
-    values = training_values[:, i]
-    values = values[np.isfinite(values)]
+    property_data = training_values[property_name]
 
-    if len(values) == 0:
+    lower = float(property_data["min"])
+    upper = float(property_data["max"])
+    default = float(property_data["median"])
 
-        st.warning(
-            f"No valid training values found for {property_name}."
-        )
-
-        continue
-
-    lower = float(np.percentile(values, 1))
-    upper = float(np.percentile(values, 99))
-    default = float(np.median(values))
+    if not lower < upper:
+          st.warning(
+            f"Invalid range for {property_name}."
+          )
+         continue
 
     if not lower < upper:
 
