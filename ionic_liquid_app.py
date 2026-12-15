@@ -7,23 +7,30 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+
 # ============================================================
 # 1. CONFIGURATION
 # ============================================================
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# Directory containing ionic_liquid_app.py
+BASE_DIR = os.path.dirname(os.path.realpath(__file__))
+
+# Project directories
+CFM_DATA_DIR = os.path.join(BASE_DIR, "cfm_data")
 
 GENERATOR_SCRIPT = os.path.join(
     BASE_DIR, "generate_ionic_liquids.py"
 )
 
 RANGE_PATH = os.path.join(
-    BASE_DIR, "cfm_data", "cfm_property_ranges.json"
+    CFM_DATA_DIR, "cfm_property_ranges.json"
 )
 
 OUTPUT_DIR = os.path.join(
     BASE_DIR, "generated_ionic_liquids"
 )
+
+os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 OUTPUT_CSV = os.path.join(
     OUTPUT_DIR, "generated_ionic_liquids.csv"
@@ -32,6 +39,7 @@ OUTPUT_CSV = os.path.join(
 LATENT_PATH = os.path.join(
     OUTPUT_DIR, "generated_latents.npy"
 )
+
 
 LOG_PROPERTIES = [
     "structured-viscosity",
