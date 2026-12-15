@@ -17,7 +17,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 GENERATOR_SCRIPT = os.path.join(
     BASE_DIR,
-    "generate_ionic_liquids_engine.py"
+    "generate_ionic_liquids.py"
 )
 
 OUTPUT_DIR = os.path.join(
