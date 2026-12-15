@@ -99,7 +99,6 @@ st.write(
 def load_resources():
 
     with open(RANGE_PATH, "r") as f:
-
         property_ranges = json.load(f)
 
     return property_ranges
@@ -149,9 +148,60 @@ for i, property_name in enumerate(PROPERTY_ORDER):
 
     property_data = training_values[property_name]
 
-    lower = float(property_data["min"])
-    upper = float(property_data["max"])
-    default = float(property_data["median"])
+    # ------------------------------------------------------------
+    # Read minimum value
+    # ------------------------------------------------------------
+
+    lower_value = property_data.get(
+        "min",
+        property_data.get("minimum")
+    )
+
+    # ------------------------------------------------------------
+    # Read maximum value
+    # ------------------------------------------------------------
+
+    upper_value = property_data.get(
+        "max",
+        property_data.get("maximum")
+    )
+
+    if lower_value is None or upper_value is None:
+
+        st.warning(
+            f"Minimum or maximum range is missing for "
+            f"{property_name}."
+        )
+
+        continue
+
+    lower = float(lower_value)
+    upper = float(upper_value)
+
+    # ------------------------------------------------------------
+    # Read default value
+    # ------------------------------------------------------------
+
+    default_value = property_data.get(
+        "median",
+        property_data.get("mean")
+    )
+
+    if default_value is None:
+
+        default = (lower + upper) / 2
+
+    else:
+
+        default = float(default_value)
+
+    if not np.isfinite(lower) or not np.isfinite(upper):
+
+        st.warning(
+            f"Invalid numerical range for {property_name}."
+        )
+
+        continue
 
     if not lower < upper:
 
@@ -160,6 +210,15 @@ for i, property_name in enumerate(PROPERTY_ORDER):
         )
 
         continue
+
+    default = min(
+        max(default, lower),
+        upper
+    )
+
+    # ------------------------------------------------------------
+    # Property checkbox and slider
+    # ------------------------------------------------------------
 
     with columns[i % 2]:
 
@@ -172,10 +231,15 @@ for i, property_name in enumerate(PROPERTY_ORDER):
         )
 
         slider_arguments = {
+
             "min_value": lower,
+
             "max_value": upper,
-            "value": min(max(default, lower), upper),
+
+            "value": default,
+
             "disabled": not enabled,
+
             "key": f"slider_{i}"
         }
 
@@ -315,6 +379,10 @@ if st.button(
 
             os.remove(output_file)
 
+    # ------------------------------------------------------------
+    # Pass selected conditions to generation engine
+    # ------------------------------------------------------------
+
     environment = os.environ.copy()
 
     environment["IL_CONDITIONS_JSON"] = json.dumps(
@@ -344,14 +412,20 @@ if st.button(
         try:
 
             result = subprocess.run(
+
                 [
                     PYTHON_EXECUTABLE,
                     GENERATOR_SCRIPT
                 ],
+
                 cwd=BASE_DIR,
+
                 env=environment,
+
                 capture_output=True,
+
                 text=True,
+
                 timeout=3600
             )
 
@@ -372,6 +446,10 @@ if st.button(
                     st.code(result.stderr)
 
                 st.stop()
+
+            # ----------------------------------------------------
+            # Load generated CSV
+            # ----------------------------------------------------
 
             if not os.path.exists(OUTPUT_CSV):
 
@@ -395,7 +473,10 @@ if st.button(
                 f"{len(generated_df)} ionic liquids generated."
             )
 
-            # Display generated ionic liquids.
+            # ----------------------------------------------------
+            # Display generated ionic liquids
+            # ----------------------------------------------------
+
             st.subheader(
                 "Newly Generated Ionic Liquids"
             )
@@ -406,20 +487,31 @@ if st.button(
                 hide_index=True
             )
 
-            # Download generated CSV.
+            # ----------------------------------------------------
+            # Download generated CSV
+            # ----------------------------------------------------
+
             csv_data = generated_df.to_csv(
                 index=False
             ).encode("utf-8")
 
             st.download_button(
+
                 label="Download Generated Ionic Liquids (CSV)",
+
                 data=csv_data,
+
                 file_name="generated_ionic_liquids.csv",
+
                 mime="text/csv",
+
                 width="stretch"
             )
 
-            # Display generated latent vectors.
+            # ----------------------------------------------------
+            # Display generated latent vectors
+            # ----------------------------------------------------
+
             if os.path.exists(LATENT_PATH):
 
                 generated_latents = np.load(
