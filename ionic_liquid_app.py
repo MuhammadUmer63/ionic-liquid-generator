@@ -1,37 +1,65 @@
 import json
 import os
-import shutil
 import subprocess
 import sys
+
+import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-# ============================================================
+
+# ================================================================
 # 1. CONFIGURATION
-# ============================================================
+# ================================================================
 
-BASE_DIR = os.path.dirname(os.path.realpath(__file__))
-CFM_DATA_DIR = os.path.join(BASE_DIR, "cfm_data")
-GENERATOR_SCRIPT = os.path.join(BASE_DIR, "generate_ionic_liquids.py")
-RANGE_PATH = os.path.join(CFM_DATA_DIR, "cfm_property_ranges.json")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Prefer /mount/src/<repo>/generated_ionic_liquids, with /tmp fallback if needed
-OUTPUT_DIR = os.path.join(BASE_DIR, "generated_ionic_liquids")
-os.makedirs(OUTPUT_DIR, exist_ok=True)
+GENERATOR_SCRIPT = os.path.join(
+    BASE_DIR,
+    "generate_ionic_liquids.py"
+)
 
-OUTPUT_CSV = os.path.join(OUTPUT_DIR, "generated_ionic_liquids.csv")
-LATENT_PATH = os.path.join(OUTPUT_DIR, "generated_latents.npy")
+SCALER_PATH = os.path.join(
+    BASE_DIR,
+    "cfm_data",
+    "cfm_property_scaler.pkl"
+)
+
+DATA_PATH = os.path.join(
+    BASE_DIR,
+    "cfm_data",
+    "cfm_training_data.npz"
+)
+
+OUTPUT_DIR = os.path.join(
+    BASE_DIR,
+    "generated_ionic_liquids"
+)
+
+OUTPUT_CSV = os.path.join(
+    OUTPUT_DIR,
+    "generated_ionic_liquids.csv"
+)
+
+LATENT_PATH = os.path.join(
+    OUTPUT_DIR,
+    "generated_latents.npy"
+)
+
+# Use the active runtime interpreter (works on both Streamlit Cloud and local/Veda)
+PYTHON_EXECUTABLE = sys.executable
+
+
+# ================================================================
+# 2. PROPERTY CONFIGURATION
+# ================================================================
 
 LOG_PROPERTIES = [
     "structured-viscosity",
     "electrical_conductivity",
     "equilibrium_pressure",
-    "heat-capacity-1",
-]
-
-SMALL_FLOAT_PROPERTIES = [
-    "Isobaric Coefficient",
+    "heat-capacity-1"
 ]
 
 PROPERTY_ORDER = [
@@ -48,166 +76,148 @@ PROPERTY_ORDER = [
     "specific density",
     "refractive_index",
     "thermal-conductivity-1",
-    "speed_of_sound",
+    "speed_of_sound"
 ]
 
 
-# ============================================================
-# 2. LOAD PROPERTY RANGES
-# ============================================================
-
-@st.cache_data
-def load_resources(range_path: str) -> dict:
-    if not os.path.isfile(range_path):
-        raise FileNotFoundError(f"Property ranges file not found: {range_path}")
-
-    with open(range_path, "r", encoding="utf-8") as file:
-        property_ranges = json.load(file)
-
-    if not isinstance(property_ranges, dict) or not property_ranges:
-        raise ValueError("Property ranges JSON is empty or invalid.")
-
-    return property_ranges
-
-
-def find_generated_csv(expected_csv: str) -> str | None:
-    candidate_paths = [
-        expected_csv,
-        os.path.join(BASE_DIR, "generated_ionic_liquids.csv"),
-        os.path.join(BASE_DIR, "generated_ionic_liquids", "generated_ionic_liquids.csv"),
-        "/tmp/generated_ionic_liquids.csv",
-        "/tmp/generated_ionic_liquids/generated_ionic_liquids.csv",
-    ]
-
-    seen = set()
-    for path in candidate_paths:
-        norm = os.path.abspath(path)
-        if norm in seen:
-            continue
-        seen.add(norm)
-        if os.path.isfile(norm) and os.path.getsize(norm) > 0:
-            return norm
-
-    return None
-
-
-# ============================================================
-# 3. STREAMLIT PAGE
-# ============================================================
+# ================================================================
+# 3. STREAMLIT PAGE CONFIGURATION
+# ================================================================
 
 st.set_page_config(
     page_title="Conditional Ionic Liquid Generator",
     page_icon="🧪",
-    layout="wide",
+    layout="wide"
 )
 
 st.title("Conditional Ionic Liquid Generator")
+
 st.write(
     "Generate new ionic liquids by specifying one or more "
     "desired physical and chemical properties."
 )
 
+
+# ================================================================
+# 4. LOAD TRAINING DATA AND SCALER
+# ================================================================
+
+@st.cache_resource
+def load_resources(scaler_path: str, data_path: str) -> np.ndarray:
+    if not os.path.isfile(scaler_path):
+        raise FileNotFoundError(f"Scaler file not found: {scaler_path}")
+
+    if not os.path.isfile(data_path):
+        raise FileNotFoundError(f"Training data file not found: {data_path}")
+
+    scaler = joblib.load(scaler_path)
+
+    with np.load(data_path) as data:
+        if "train_conditions" not in data:
+            raise KeyError("'train_conditions' key not found in cfm_training_data.npz")
+        train_conditions = np.array(data["train_conditions"], copy=True)
+
+    original_values = scaler.inverse_transform(train_conditions)
+
+    # Reverse log10 transformation for log-scaled properties
+    for i, name in enumerate(PROPERTY_ORDER):
+        if name in LOG_PROPERTIES and i < original_values.shape[1]:
+            original_values[:, i] = 10 ** original_values[:, i]
+
+    return original_values
+
+
 try:
-    property_ranges = load_resources(RANGE_PATH)
-    st.success("Property ranges loaded successfully.")
-except Exception as exc:
-    st.error(f"Could not load property ranges: {exc}")
+    training_values = load_resources(SCALER_PATH, DATA_PATH)
+    st.success("Training data and property scaler loaded successfully.")
+except Exception as e:
+    st.error(f"Could not load training resources: {e}")
     st.stop()
 
 
-# ============================================================
-# 4. PROPERTY SLIDERS
-# ============================================================
+# ================================================================
+# 5. PROPERTY CONDITION SLIDERS
+# ================================================================
 
 st.subheader("Property Conditions")
-st.caption(
-    "Enable the properties you want to use as generation "
-    "conditions. You can select one or multiple properties."
+
+st.write(
+    "Enable the properties you want to use as generation conditions. "
+    "You can select one or multiple properties."
 )
 
-conditions: dict[str, float] = {}
+conditions = {}
+
 columns = st.columns(2)
 
 for i, property_name in enumerate(PROPERTY_ORDER):
-    if property_name not in property_ranges:
-        st.warning(f"Missing property range: {property_name}")
+    if i >= training_values.shape[1]:
+        st.warning(f"Property index out of range for {property_name}.")
         continue
 
-    property_range = property_ranges[property_name]
+    values = training_values[:, i]
+    values = values[np.isfinite(values)]
 
-    try:
-        lower_value = property_range.get("min", property_range.get("minimum"))
-        upper_value = property_range.get("max", property_range.get("maximum"))
-        default_value = property_range.get(
-            "default",
-            property_range.get("median", property_range.get("mean")),
+    if len(values) == 0:
+        st.warning(f"No valid training values found for {property_name}.")
+        continue
+
+    lower = float(np.percentile(values, 1))
+    upper = float(np.percentile(values, 99))
+    default = float(np.median(values))
+
+    if not lower < upper:
+        st.warning(
+            f"Cannot create slider for {property_name}: "
+            "training values have no usable range."
         )
-
-        if lower_value is None or upper_value is None:
-            raise ValueError("Minimum or maximum value is missing.")
-
-        lower = float(lower_value)
-        upper = float(upper_value)
-        default = (lower + upper) / 2.0 if default_value is None else float(default_value)
-
-        if not np.all(np.isfinite([lower, upper, default])):
-            raise ValueError("Non-finite numerical values.")
-
-        if lower >= upper:
-            raise ValueError("Minimum must be smaller than maximum.")
-
-        default = min(max(default, lower), upper)
-
-    except Exception as exc:
-        st.warning(f"Invalid range for {property_name}: {exc}")
         continue
 
     with columns[i % 2]:
         enabled = st.checkbox(
             f"Condition on {property_name}",
             value=(property_name == "equilibrium_temperature"),
-            key=f"enable_{i}",
+            key=f"enable_{i}"
         )
 
         slider_arguments = {
             "min_value": lower,
             "max_value": upper,
-            "value": default,
+            "value": min(max(default, lower), upper),
             "disabled": not enabled,
-            "key": f"slider_{i}",
+            "key": f"slider_{i}"
         }
 
         if property_name in LOG_PROPERTIES:
-            slider_arguments["step"] = max((upper - lower) / 100000, 1e-12)
+            slider_arguments["step"] = (upper - lower) / 100000
             slider_arguments["format"] = "%.2e"
-        elif property_name in SMALL_FLOAT_PROPERTIES:
-            slider_arguments["step"] = max((upper - lower) / 10000, 1e-12)
-            slider_arguments["format"] = "%.2e"
-        else:
-            slider_arguments["step"] = max((upper - lower) / 1000, 1e-6)
 
-        slider_value = st.slider(property_name, **slider_arguments)
+        slider_value = st.slider(
+            property_name,
+            **slider_arguments
+        )
 
         if enabled:
             conditions[property_name] = float(slider_value)
 
 
-# ============================================================
-# 5. GENERATION SETTINGS
-# ============================================================
+# ================================================================
+# 6. GENERATION SETTINGS
+# ================================================================
 
 st.divider()
+
 st.subheader("Generation Settings")
 
 col1, col2, col3 = st.columns(3)
 
 with col1:
     n_samples = st.number_input(
-        "Number of IL samples",
+        "Number of ionic liquids",
         min_value=1,
         max_value=1000,
         value=100,
-        step=10,
+        step=10
     )
 
 with col2:
@@ -216,7 +226,7 @@ with col2:
         min_value=10,
         max_value=300,
         value=100,
-        step=10,
+        step=10
     )
 
 with col3:
@@ -225,38 +235,50 @@ with col3:
         min_value=0,
         max_value=999999,
         value=42,
+        step=1
     )
 
 
-# ============================================================
-# 6. DISPLAY SELECTED CONDITIONS
-# ============================================================
+# ================================================================
+# 7. DISPLAY SELECTED CONDITIONS
+# ================================================================
+
+st.divider()
 
 st.subheader("Selected Conditions")
 
 if conditions:
+    conditions_df = pd.DataFrame(
+        list(conditions.items()),
+        columns=["Property", "Target Value"]
+    )
+
     st.dataframe(
-        pd.DataFrame(
-            list(conditions.items()),
-            columns=["Property", "Requested Value"],
-        ),
+        conditions_df,
         width="stretch",
+        hide_index=True
     )
 else:
-    st.info("No conditions selected. Enable at least one property.")
+    st.info("No properties selected. Please enable at least one property.")
 
 
-# ============================================================
-# 7. GENERATE IONIC LIQUIDS
-# ============================================================
+# ================================================================
+# 8. GENERATE IONIC LIQUIDS
+# ================================================================
+
+st.divider()
 
 if st.button(
     "Generate Ionic Liquids",
     type="primary",
-    disabled=(len(conditions) == 0),
+    width="stretch"
 ):
+    if not conditions:
+        st.error("Please enable at least one property condition.")
+        st.stop()
+
     if not os.path.isfile(GENERATOR_SCRIPT):
-        st.error(f"Generation script not found: {GENERATOR_SCRIPT}")
+        st.error(f"Generator script not found: {GENERATOR_SCRIPT}")
         st.stop()
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -277,76 +299,66 @@ if st.button(
 
     st.info("Generating new ionic liquids. Please wait...")
 
-    try:
-        with st.spinner("Running conditional generation..."):
+    with st.spinner("Running conditional generation..."):
+        try:
             result = subprocess.run(
-                [sys.executable, GENERATOR_SCRIPT],
+                [PYTHON_EXECUTABLE, GENERATOR_SCRIPT],
                 cwd=BASE_DIR,
                 env=environment,
                 capture_output=True,
-                text=True,
-                timeout=3600,
+                text=True
             )
 
-        if result.stdout:
-            with st.expander("Generation log", expanded=True):
-                st.code(result.stdout, language="text")
+            if result.stdout:
+                with st.expander("Generation output", expanded=True):
+                    st.text(result.stdout)
 
-        if result.stderr:
-            with st.expander("Execution messages", expanded=(result.returncode != 0)):
-                st.code(result.stderr, language="text")
+            if result.returncode != 0:
+                st.error("Generation failed. Check the error output below.")
+                if result.stderr:
+                    st.code(result.stderr)
+                st.stop()
 
-        if result.returncode != 0:
-            st.error(f"Generation failed with exit code {result.returncode}.")
-        else:
-            found_csv = find_generated_csv(OUTPUT_CSV)
+            if not os.path.isfile(OUTPUT_CSV):
+                st.error("Generation finished, but the output CSV was not found.")
+                if result.stderr:
+                    st.code(result.stderr)
+                st.stop()
 
-            if found_csv is None:
-                st.error(
-                    "Generation process finished, but no output CSV was created."
-                )
-                st.write("Expected CSV location:")
-                st.code(OUTPUT_CSV)
-                st.write("Generation script location:")
-                st.code(GENERATOR_SCRIPT)
+            generated_df = pd.read_csv(OUTPUT_CSV)
 
-                try:
-                    st.write("Files in output directory:")
-                    st.code(str(os.listdir(OUTPUT_DIR)), language="text")
-                except Exception as list_err:
-                    st.write(f"Could not list output directory: {list_err}")
+            st.success(
+                f"Generation completed. "
+                f"{len(generated_df)} ionic liquids generated."
+            )
 
-                st.warning(
-                    "Ensure generate_ionic_liquids.py reads os.environ['IL_OUTPUT_CSV'] "
-                    "and writes a non-empty CSV to that path before exiting."
+            st.subheader("Newly Generated Ionic Liquids")
+            st.dataframe(
+                generated_df,
+                width="stretch",
+                hide_index=True
+            )
+
+            csv_data = generated_df.to_csv(index=False).encode("utf-8")
+            st.download_button(
+                label="Download Generated Ionic Liquids (CSV)",
+                data=csv_data,
+                file_name="generated_ionic_liquids.csv",
+                mime="text/csv",
+                width="stretch"
+            )
+
+            if os.path.isfile(LATENT_PATH):
+                generated_latents = np.load(LATENT_PATH)
+                st.subheader("Generated Latent Representations")
+                st.write("Shape of generated latent vectors:")
+                st.code(str(generated_latents.shape))
+                st.write(
+                    "Each generated ionic liquid has a "
+                    "128-dimensional latent representation."
                 )
             else:
-                if os.path.abspath(found_csv) != os.path.abspath(OUTPUT_CSV):
-                    shutil.copy2(found_csv, OUTPUT_CSV)
+                st.warning("Generated latent vector file was not found.")
 
-                generated = pd.read_csv(OUTPUT_CSV)
-
-                if generated.empty:
-                    st.warning("The CSV exists, but it contains no generated rows.")
-                else:
-                    st.success("New ionic liquids generated successfully!")
-                    st.metric("Generated ionic liquids", len(generated))
-                    st.subheader("Generated Ionic Liquids")
-                    st.dataframe(generated, width="stretch", height=500)
-
-                    csv_data = generated.to_csv(index=False).encode("utf-8")
-                    st.download_button(
-                        label="Download Generated ILs CSV",
-                        data=csv_data,
-                        file_name="generated_ionic_liquids.csv",
-                        mime="text/csv",
-                    )
-
-                if os.path.isfile(LATENT_PATH):
-                    latents = np.load(LATENT_PATH)
-                    st.success(f"Latent vectors saved successfully: {latents.shape}")
-
-    except subprocess.TimeoutExpired:
-        st.error("Generation timed out after one hour.")
-    except Exception as exc:
-        st.error(f"Execution error: {exc}")
+        except Exception as e:
+            st.error(f"An unexpected error occurred: {e}")
