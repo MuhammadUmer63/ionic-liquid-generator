@@ -7,7 +7,6 @@ import subprocess
 import numpy as np
 import pandas as pd
 import streamlit as st
-import joblib
 
 
 # ================================================================
@@ -16,34 +15,32 @@ import joblib
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Separate inference script: this must contain your actual
-# CFM + PAIR-Latent generation code, not another Streamlit UI.
 GENERATOR_SCRIPT = os.path.join(
     BASE_DIR,
     "generate_ionic_liquids_engine.py"
 )
 
-SCALER_PATH = os.path.join(
-    BASE_DIR, "cfm_data", "cfm_property_scaler.pkl"
-)
-
-DATA_PATH = os.path.join(
-    BASE_DIR, "cfm_data", "cfm_training_data.npz"
-)
-
 OUTPUT_DIR = os.path.join(
-    BASE_DIR, "generated_ionic_liquids"
+    BASE_DIR,
+    "generated_ionic_liquids"
 )
 
 OUTPUT_CSV = os.path.join(
-    OUTPUT_DIR, "generated_ionic_liquids.csv"
+    OUTPUT_DIR,
+    "generated_ionic_liquids.csv"
 )
 
 LATENT_PATH = os.path.join(
-    OUTPUT_DIR, "generated_latents.npy"
+    OUTPUT_DIR,
+    "generated_latents.npy"
 )
 
-# Use the Python environment running Streamlit Cloud.
+RANGE_PATH = os.path.join(
+    BASE_DIR,
+    "cfm_data",
+    "cfm_property_ranges.json"
+)
+
 PYTHON_EXECUTABLE = sys.executable
 
 
@@ -94,21 +91,15 @@ st.write(
 )
 
 
-
 # ================================================================
-# 4. LOAD PROPERTY RANGES AND SCALER
+# 4. LOAD PROPERTY RANGES
 # ================================================================
-
-RANGE_PATH = os.path.join(
-    BASE_DIR,
-    "cfm_data",
-    "cfm_property_ranges.json"
-)
 
 @st.cache_resource
 def load_resources():
 
     with open(RANGE_PATH, "r") as f:
+
         property_ranges = json.load(f)
 
     return property_ranges
@@ -131,7 +122,6 @@ except Exception as e:
     st.stop()
 
 
-
 # ================================================================
 # 5. PROPERTY CONDITION SLIDERS
 # ================================================================
@@ -149,6 +139,14 @@ columns = st.columns(2)
 
 for i, property_name in enumerate(PROPERTY_ORDER):
 
+    if property_name not in training_values:
+
+        st.warning(
+            f"Property range not found for {property_name}."
+        )
+
+        continue
+
     property_data = training_values[property_name]
 
     lower = float(property_data["min"])
@@ -156,16 +154,9 @@ for i, property_name in enumerate(PROPERTY_ORDER):
     default = float(property_data["median"])
 
     if not lower < upper:
-          st.warning(
-            f"Invalid range for {property_name}."
-          )
-         continue
-
-    if not lower < upper:
 
         st.warning(
-            f"Cannot create slider for {property_name}: "
-            "training values have no usable range."
+            f"Invalid range for {property_name}."
         )
 
         continue
@@ -261,7 +252,10 @@ if conditions:
 
     conditions_df = pd.DataFrame(
         list(conditions.items()),
-        columns=["Property", "Target Value"]
+        columns=[
+            "Property",
+            "Target Value"
+        ]
     )
 
     st.dataframe(
@@ -311,11 +305,14 @@ if st.button(
         exist_ok=True
     )
 
-    # Remove previous outputs so that an old CSV cannot
-    # be mistaken for the result of the current generation.
-    for output_file in [OUTPUT_CSV, LATENT_PATH]:
+    # Remove previous outputs.
+    for output_file in [
+        OUTPUT_CSV,
+        LATENT_PATH
+    ]:
 
         if os.path.exists(output_file):
+
             os.remove(output_file)
 
     environment = os.environ.copy()
@@ -371,6 +368,7 @@ if st.button(
                 )
 
                 if result.stderr:
+
                     st.code(result.stderr)
 
                 st.stop()
@@ -383,6 +381,7 @@ if st.button(
                 )
 
                 if result.stderr:
+
                     st.code(result.stderr)
 
                 st.stop()
