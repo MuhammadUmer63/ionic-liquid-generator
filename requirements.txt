@@ -2,7 +2,7 @@ streamlit
 numpy
 pandas
 joblib
-scikit-learn
+scikit-learn==1.9.1
 torch
 selfies
 rdkit
