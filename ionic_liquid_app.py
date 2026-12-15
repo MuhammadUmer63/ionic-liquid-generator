@@ -6,16 +6,14 @@ import subprocess
 import numpy as np
 import pandas as pd
 import streamlit as st
-
+import shutil
 
 # ============================================================
 # 1. CONFIGURATION
 # ============================================================
 
-# Directory containing ionic_liquid_app.py
 BASE_DIR = os.path.dirname(os.path.realpath(__file__))
 
-# Project directories
 CFM_DATA_DIR = os.path.join(BASE_DIR, "cfm_data")
 
 GENERATOR_SCRIPT = os.path.join(
@@ -39,7 +37,6 @@ OUTPUT_CSV = os.path.join(
 LATENT_PATH = os.path.join(
     OUTPUT_DIR, "generated_latents.npy"
 )
-
 
 LOG_PROPERTIES = [
     "structured-viscosity",
@@ -154,7 +151,9 @@ for i, property_name in enumerate(PROPERTY_ORDER):
         )
 
         if lower_value is None or upper_value is None:
-            raise ValueError("Minimum or maximum value is missing.")
+            raise ValueError(
+                "Minimum or maximum value is missing."
+            )
 
         lower = float(lower_value)
         upper = float(upper_value)
@@ -168,7 +167,9 @@ for i, property_name in enumerate(PROPERTY_ORDER):
             raise ValueError("Non-finite numerical values.")
 
         if lower >= upper:
-            raise ValueError("Minimum must be smaller than maximum.")
+            raise ValueError(
+                "Minimum must be smaller than maximum."
+            )
 
         default = min(max(default, lower), upper)
 
@@ -289,7 +290,31 @@ else:
 
 
 # ============================================================
-# 7. GENERATE IONIC LIQUIDS
+# 7. GENERATION FUNCTION
+# ============================================================
+
+def find_generated_csv():
+
+    possible_paths = [
+        OUTPUT_CSV,
+        os.path.join(BASE_DIR, "generated_ionic_liquids.csv"),
+        os.path.join(
+            BASE_DIR,
+            "generated_ionic_liquids",
+            "generated_ionic_liquids.csv"
+        )
+    ]
+
+    for path in possible_paths:
+
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            return path
+
+    return None
+
+
+# ============================================================
+# 8. GENERATE IONIC LIQUIDS
 # ============================================================
 
 if st.button(
@@ -299,26 +324,31 @@ if st.button(
 ):
 
     if not os.path.isfile(GENERATOR_SCRIPT):
+
         st.error(
-            f"Generator script not found: {GENERATOR_SCRIPT}"
+            f"Generation script not found: {GENERATOR_SCRIPT}"
         )
+
         st.stop()
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    # Remove previous output to avoid displaying stale results.
+    # Remove previous output files.
     for old_file in [OUTPUT_CSV, LATENT_PATH]:
-        if os.path.exists(old_file):
+
+        if os.path.isfile(old_file):
             os.remove(old_file)
 
+    # Prepare environment variables.
     environment = os.environ.copy()
 
     environment["IL_CONDITIONS_JSON"] = json.dumps(conditions)
     environment["IL_N_SAMPLES"] = str(int(n_samples))
-    environment["IL_INTEGRATION_STEPS"] = str(int(integration_steps))
+    environment["IL_INTEGRATION_STEPS"] = str(
+        int(integration_steps)
+    )
     environment["IL_SEED"] = str(int(seed))
 
-    # Tell the generation script where to save its outputs.
     environment["IL_OUTPUT_DIR"] = OUTPUT_DIR
     environment["IL_OUTPUT_CSV"] = OUTPUT_CSV
     environment["IL_OUTPUT_LATENTS"] = LATENT_PATH
@@ -341,14 +371,28 @@ if st.button(
                 timeout=3600
             )
 
-        # Display generation output.
+        # --------------------------------------------
+        # DISPLAY LOGS
+        # --------------------------------------------
+
         if result.stdout:
-            with st.expander("Generation log", expanded=True):
-                st.text(result.stdout)
+
+            with st.expander(
+                "Generation log",
+                expanded=True
+            ):
+
+                st.code(result.stdout, language="text")
 
         if result.stderr:
+
             with st.expander("Execution messages"):
-                st.text(result.stderr)
+
+                st.code(result.stderr, language="text")
+
+        # --------------------------------------------
+        # CHECK GENERATION STATUS
+        # --------------------------------------------
 
         if result.returncode != 0:
 
@@ -361,55 +405,84 @@ if st.button(
 
         else:
 
-            # Check both expected and root output locations.
-            possible_csv_paths = [
-                OUTPUT_CSV,
-                os.path.join(BASE_DIR, "generated_ionic_liquids.csv")
-            ]
-
-            found_csv = next(
-                (
-                    path for path in possible_csv_paths
-                    if os.path.isfile(path)
-                ),
-                None
-            )
+            found_csv = find_generated_csv()
 
             if found_csv is None:
 
                 st.error(
                     "Generation process finished, but no output "
-                    "CSV was created. Check the generation log."
+                    "CSV was created."
+                )
+
+                st.write("Expected CSV location:")
+                st.code(OUTPUT_CSV)
+
+                st.write("Generation script location:")
+                st.code(GENERATOR_SCRIPT)
+
+                st.warning(
+                    "The generation script must explicitly save "
+                    "the generated DataFrame to the expected CSV path."
                 )
 
             else:
 
-                # Keep output in the expected application folder.
-                if found_csv != OUTPUT_CSV:
-                    import shutil
+                # Copy CSV to standard output directory if needed.
+                if os.path.abspath(found_csv) != os.path.abspath(
+                    OUTPUT_CSV
+                ):
+
                     shutil.copy2(found_csv, OUTPUT_CSV)
+
+                # ------------------------------------
+                # LOAD AND DISPLAY GENERATED RESULTS
+                # ------------------------------------
 
                 generated = pd.read_csv(OUTPUT_CSV)
 
-                st.success("New ionic liquids generated successfully!")
+                if generated.empty:
 
-                st.write(
-                    f"Generated samples: {len(generated)}"
-                )
+                    st.warning(
+                        "The CSV exists, but it contains no generated rows."
+                    )
 
-                st.dataframe(
-                    generated,
-                    width="stretch"
-                )
+                else:
 
-                with open(OUTPUT_CSV, "rb") as file:
+                    st.success(
+                        "New ionic liquids generated successfully!"
+                    )
+
+                    st.metric(
+                        "Generated ionic liquids",
+                        len(generated)
+                    )
+
+                    st.subheader("Generated Ionic Liquids")
+
+                    st.dataframe(
+                        generated,
+                        width="stretch",
+                        height=500
+                    )
+
+                    # --------------------------------
+                    # DOWNLOAD CSV
+                    # --------------------------------
+
+                    csv_data = generated.to_csv(
+                        index=False
+                    ).encode("utf-8")
 
                     st.download_button(
                         label="Download Generated ILs CSV",
-                        data=file,
+                        data=csv_data,
                         file_name="generated_ionic_liquids.csv",
                         mime="text/csv"
                     )
+
+                # ------------------------------------
+                # DISPLAY LATENT VECTORS
+                # ------------------------------------
 
                 if os.path.isfile(LATENT_PATH):
 
@@ -421,9 +494,13 @@ if st.button(
                     )
 
     except subprocess.TimeoutExpired:
+
         st.error(
             "Generation timed out after one hour."
         )
 
     except Exception as e:
-        st.error(f"Execution error: {e}")
+
+        st.error(
+            f"Execution error: {str(e)}"
+        )
