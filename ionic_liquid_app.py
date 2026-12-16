@@ -20,15 +20,23 @@ GENERATOR_SCRIPT = os.path.join(
     "generate_ionic_liquids.py"
 )
 
-SCALER_PATH = os.path.join(
+CFM_DATA_DIR = os.path.join(
     BASE_DIR,
-    "cfm_data",
+    "cfm_data"
+)
+
+RANGE_PATH = os.path.join(
+    CFM_DATA_DIR,
+    "cfm_property_ranges.json"
+)
+
+SCALER_PATH = os.path.join(
+    CFM_DATA_DIR,
     "cfm_property_scaler.pkl"
 )
 
 DATA_PATH = os.path.join(
-    BASE_DIR,
-    "cfm_data",
+    CFM_DATA_DIR,
     "cfm_training_data.npz"
 )
 
@@ -47,7 +55,6 @@ LATENT_PATH = os.path.join(
     "generated_latents.npy"
 )
 
-# Use the active runtime interpreter (works on both Streamlit Cloud and local/Veda)
 PYTHON_EXECUTABLE = sys.executable
 
 
@@ -60,6 +67,10 @@ LOG_PROPERTIES = [
     "electrical_conductivity",
     "equilibrium_pressure",
     "heat-capacity-1"
+]
+
+SMALL_FLOAT_PROPERTIES = [
+    "Isobaric Coefficient"
 ]
 
 PROPERTY_ORDER = [
@@ -99,39 +110,93 @@ st.write(
 
 
 # ================================================================
-# 4. LOAD TRAINING DATA AND SCALER
+# 4. LOAD PROPERTY RANGES (JSON FIRST, NPZ FALLBACK)
 # ================================================================
 
 @st.cache_resource
-def load_resources(scaler_path: str, data_path: str) -> np.ndarray:
-    if not os.path.isfile(scaler_path):
-        raise FileNotFoundError(f"Scaler file not found: {scaler_path}")
+def load_property_ranges(
+    range_path: str,
+    scaler_path: str,
+    data_path: str,
+) -> dict[str, tuple[float, float, float]]:
+    ranges_map: dict[str, tuple[float, float, float]] = {}
 
-    if not os.path.isfile(data_path):
-        raise FileNotFoundError(f"Training data file not found: {data_path}")
+    if os.path.isfile(range_path):
+        with open(range_path, "r", encoding="utf-8") as f:
+            raw_ranges = json.load(f)
 
-    scaler = joblib.load(scaler_path)
+        for prop_name, item in raw_ranges.items():
+            if not isinstance(item, dict):
+                continue
 
-    with np.load(data_path) as data:
-        if "train_conditions" not in data:
-            raise KeyError("'train_conditions' key not found in cfm_training_data.npz")
-        train_conditions = np.array(data["train_conditions"], copy=True)
+            lower_raw = item.get("min", item.get("minimum"))
+            upper_raw = item.get("max", item.get("maximum"))
+            default_raw = item.get(
+                "default",
+                item.get("median", item.get("mean"))
+            )
 
-    original_values = scaler.inverse_transform(train_conditions)
+            if lower_raw is None or upper_raw is None:
+                continue
 
-    # Reverse log10 transformation for log-scaled properties
-    for i, name in enumerate(PROPERTY_ORDER):
-        if name in LOG_PROPERTIES and i < original_values.shape[1]:
-            original_values[:, i] = 10 ** original_values[:, i]
+            lower = float(lower_raw)
+            upper = float(upper_raw)
+            default = (
+                (lower + upper) / 2.0
+                if default_raw is None
+                else float(default_raw)
+            )
 
-    return original_values
+            if np.isfinite(lower) and np.isfinite(upper) and lower < upper:
+                if not np.isfinite(default):
+                    default = (lower + upper) / 2.0
+                default = min(max(default, lower), upper)
+                ranges_map[prop_name] = (lower, upper, default)
+
+        if ranges_map:
+            return ranges_map
+
+    if os.path.isfile(scaler_path) and os.path.isfile(data_path):
+        scaler = joblib.load(scaler_path)
+        with np.load(data_path) as data:
+            if "train_conditions" not in data:
+                raise KeyError("'train_conditions' key not found in cfm_training_data.npz")
+            train_conditions = np.array(data["train_conditions"], copy=True)
+
+        original_values = scaler.inverse_transform(train_conditions)
+        for i, name in enumerate(PROPERTY_ORDER):
+            if i >= original_values.shape[1]:
+                continue
+            vals = original_values[:, i]
+            if name in LOG_PROPERTIES:
+                vals = 10 ** vals
+            vals = vals[np.isfinite(vals)]
+            if len(vals) == 0:
+                continue
+            lower = float(np.percentile(vals, 1))
+            upper = float(np.percentile(vals, 99))
+            default = float(np.median(vals))
+            if lower < upper:
+                default = min(max(default, lower), upper)
+                ranges_map[name] = (lower, upper, default)
+
+        if ranges_map:
+            return ranges_map
+
+    raise FileNotFoundError(
+        f"No valid property ranges found. Checked {range_path} and {data_path}."
+    )
 
 
 try:
-    training_values = load_resources(SCALER_PATH, DATA_PATH)
-    st.success("Training data and property scaler loaded successfully.")
+    property_ranges_map = load_property_ranges(
+        RANGE_PATH,
+        SCALER_PATH,
+        DATA_PATH,
+    )
+    st.success("Property ranges loaded successfully.")
 except Exception as e:
-    st.error(f"Could not load training resources: {e}")
+    st.error(f"Could not load property ranges: {e}")
     st.stop()
 
 
@@ -151,27 +216,11 @@ conditions = {}
 columns = st.columns(2)
 
 for i, property_name in enumerate(PROPERTY_ORDER):
-    if i >= training_values.shape[1]:
-        st.warning(f"Property index out of range for {property_name}.")
+    if property_name not in property_ranges_map:
+        st.warning(f"No valid range found for {property_name}.")
         continue
 
-    values = training_values[:, i]
-    values = values[np.isfinite(values)]
-
-    if len(values) == 0:
-        st.warning(f"No valid training values found for {property_name}.")
-        continue
-
-    lower = float(np.percentile(values, 1))
-    upper = float(np.percentile(values, 99))
-    default = float(np.median(values))
-
-    if not lower < upper:
-        st.warning(
-            f"Cannot create slider for {property_name}: "
-            "training values have no usable range."
-        )
-        continue
+    lower, upper, default = property_ranges_map[property_name]
 
     with columns[i % 2]:
         enabled = st.checkbox(
@@ -189,7 +238,10 @@ for i, property_name in enumerate(PROPERTY_ORDER):
         }
 
         if property_name in LOG_PROPERTIES:
-            slider_arguments["step"] = (upper - lower) / 100000
+            slider_arguments["step"] = max((upper - lower) / 100000, 1e-12)
+            slider_arguments["format"] = "%.2e"
+        elif property_name in SMALL_FLOAT_PROPERTIES:
+            slider_arguments["step"] = max((upper - lower) / 10000, 1e-12)
             slider_arguments["format"] = "%.2e"
 
         slider_value = st.slider(
@@ -250,7 +302,10 @@ st.subheader("Selected Conditions")
 if conditions:
     conditions_df = pd.DataFrame(
         list(conditions.items()),
-        columns=["Property", "Target Value"]
+        columns=[
+            "Property",
+            "Target Value"
+        ]
     )
 
     st.dataframe(
