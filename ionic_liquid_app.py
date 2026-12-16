@@ -110,7 +110,7 @@ st.write(
 
 
 # ================================================================
-# 4. LOAD PROPERTY RANGES (JSON FIRST, NPZ FALLBACK)
+# 4. LOAD PROPERTY RANGES
 # ================================================================
 
 @st.cache_resource
@@ -184,7 +184,7 @@ def load_property_ranges(
             return ranges_map
 
     raise FileNotFoundError(
-        f"No valid property ranges found. Checked {range_path} and {data_path}."
+        f"Could not load property ranges from {range_path} or {data_path}."
     )
 
 
@@ -381,6 +381,17 @@ if st.button(
                 st.stop()
 
             generated_df = pd.read_csv(OUTPUT_CSV)
+
+            smiles_cols = [
+                col for col in generated_df.columns
+                if "smiles" in col.lower() or "selfies" in col.lower()
+            ]
+            if not smiles_cols:
+                st.warning(
+                    "The generated CSV does not contain SMILES or SELFIES columns. "
+                    "Ensure your Veda generate_ionic_liquids.py is committed to GitHub "
+                    "and writes SMILES/SELFIES columns to IL_OUTPUT_CSV."
+                )
 
             st.success(
                 f"Generation completed. "
