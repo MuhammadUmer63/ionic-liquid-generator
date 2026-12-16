@@ -17,7 +17,8 @@ import json
 # 1. CONFIGURATION
 # ================================================================
 
-BASE_DIR = "/home/rana/Pair_Latent_Phase"
+
+BASE_DIR = os.path.dirname(os.path.realpath(__file__))
 
 CFM_CHECKPOINT_PATH = os.path.join(
     BASE_DIR,
@@ -59,6 +60,7 @@ OUTPUT_CSV = os.path.join(
     OUTPUT_DIR,
     "generated_ionic_liquids.csv"
 )
+
 
 
 # ================================================================
